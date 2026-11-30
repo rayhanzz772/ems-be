@@ -6,6 +6,6 @@ const limiter = require('../../utils/limiter')
 
 router.use(limiter)
 router.use(authMiddleware)
-router.get('/', requirePermission('dashboard.read'), Controller.getDashboard)
+router.get('/', requirePermission(['employee.read', 'attendance.read']), Controller.getDashboard)
 
 module.exports = router

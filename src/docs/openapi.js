@@ -1,3 +1,5 @@
+const payrollPaths = require('./payroll-openapi')
+
 const jsonResponse = (description) => ({
   description,
   content: {
@@ -34,6 +36,16 @@ const body = (schema, required = true) => ({
   content: {
     'application/json': {
       schema: { $ref: `#/components/schemas/${schema}` }
+    }
+  }
+})
+
+// Untuk request body yang belum perlu jadi komponen skema bersama.
+const inlineBody = (properties, required = []) => ({
+  required: true,
+  content: {
+    'application/json': {
+      schema: { type: 'object', required, properties }
     }
   }
 })
@@ -98,7 +110,12 @@ module.exports = {
     { name: 'Positions' },
     { name: 'Employees' },
     { name: 'Leaves' },
-    { name: 'Audit Logs' }
+    { name: 'Attendance' },
+    { name: 'Shifts' },
+    { name: 'Holidays' },
+    { name: 'Notifications' },
+    { name: 'Audit Logs' },
+    { name: 'Payroll' }
   ],
   paths: {
     '/health': {
@@ -132,6 +149,61 @@ module.exports = {
       get: secured('Auth', 'Get the authenticated user', {
         200: jsonResponse('Authenticated user'),
         ...standardResponses
+      })
+    },
+    '/api/v1/auth/refresh': {
+      post: operation('Auth', 'Rotate the refresh token and issue a new access token', {
+        200: jsonResponse('Token refreshed'),
+        401: jsonResponse('Invalid, expired, or reused refresh token'),
+        403: jsonResponse('User or role is inactive')
+      }, {
+        description: 'Reads the refresh_token cookie. Returns the new access token as data.token and also sets both auth cookies. A reused (already rotated) token revokes every active session for that user.'
+      })
+    },
+    '/api/v1/auth/logout': {
+      post: operation('Auth', 'Revoke the current session and clear cookies', {
+        200: jsonResponse('Logged out')
+      })
+    },
+    '/api/v1/auth/sessions': {
+      get: secured('Auth', 'List active sessions for the current user', {
+        200: jsonResponse('Active sessions'),
+        ...standardResponses
+      })
+    },
+    '/api/v1/auth/sessions/{id}/revoke': {
+      delete: secured('Auth', 'Revoke one of the current user sessions', {
+        200: jsonResponse('Session revoked'),
+        404: jsonResponse('Session not found'),
+        ...standardResponses
+      }, {
+        parameters: [idParameter]
+      })
+    },
+    '/api/v1/notifications': {
+      get: secured('Notifications', 'List notifications for the current user', {
+        200: jsonResponse('Paginated notifications'),
+        ...standardResponses
+      }, {
+        parameters: [
+          ...paginationParameters,
+          query('unread', { type: 'boolean' }, 'Only return unread notifications')
+        ]
+      })
+    },
+    '/api/v1/notifications/read-all': {
+      patch: secured('Notifications', 'Mark every unread notification as read', {
+        200: jsonResponse('Updated count'),
+        ...standardResponses
+      })
+    },
+    '/api/v1/notifications/{id}/read': {
+      patch: secured('Notifications', 'Mark one notification as read', {
+        200: jsonResponse('Notification marked as read'),
+        404: jsonResponse('Notification not found'),
+        ...standardResponses
+      }, {
+        parameters: [idParameter]
       })
     },
     '/api/v1/roles': {
@@ -514,15 +586,28 @@ module.exports = {
       }, { parameters: [idParameter] })
     },
     [idPath('/api/v1/leaves/requests', 'decision')]: {
-      patch: secured('Leaves', 'Approve or reject a pending leave request', {
+      patch: secured('Leaves', 'Approve or reject a pending leave request at its current level', {
         200: jsonResponse('Leave request decision recorded'),
+        403: jsonResponse('Caller is not allowed to decide at this level'),
         404: jsonResponse('Leave request not found'),
         409: jsonResponse('Insufficient leave balance or request is no longer pending'),
         ...standardResponses
       }, {
         parameters: [idParameter],
         requestBody: body('LeaveDecisionRequest'),
-        description: 'Balance-based leave must fall within one calendar year. Approval consumes balance atomically.'
+        description: 'Level 1 requires leave_request.decide_direct_report plus a match on the assigned manager. Level 2 requires leave_request.decide. Rejecting at level 1 ends the request; approving moves it to level 2. Balance is consumed only on final approval. A requester can never decide their own request.'
+      })
+    },
+    [idPath('/api/v1/leaves/requests', 'submit')]: {
+      patch: secured('Leaves', 'Resubmit a rejected leave request', {
+        200: jsonResponse('Leave request resubmitted'),
+        403: jsonResponse('Caller does not own the request and is not HR'),
+        404: jsonResponse('Leave request not found'),
+        409: jsonResponse('Leave request is not rejected or dates overlap'),
+        ...standardResponses
+      }, {
+        parameters: [idParameter],
+        description: 'Resets the request to PENDING, resolves the approval chain again, and recalculates duration from the stored dates.'
       })
     },
     [idPath('/api/v1/leaves/requests', 'cancel')]: {
@@ -590,6 +675,298 @@ module.exports = {
         ...standardResponses
       }, { parameters: [idParameter] })
     },
+    '/api/v1/attendance/logs': {
+      get: secured('Attendance', 'List attendance logs of all employees', {
+        200: jsonResponse('Paginated attendance logs'),
+        ...standardResponses
+      }, {
+        parameters: [
+          ...paginationParameters,
+          query('employee_id', { type: 'string' }),
+          query('period', { type: 'string', pattern: '^\\d{4}-\\d{2}$' }, 'Overrides start_date/end_date'),
+          query('start_date', { type: 'string', format: 'date' }),
+          query('end_date', { type: 'string', format: 'date' }),
+          query('status', { type: 'string', enum: ['INCOMPLETE'] }, 'Incomplete means checked in but not out')
+        ]
+      })
+    },
+    [idPath('/api/v1/attendance/logs', 'detail')]: {
+      get: secured('Attendance', 'Get one attendance log with its recorder', {
+        200: jsonResponse('Attendance log details'),
+        404: jsonResponse('Attendance log not found'),
+        ...standardResponses
+      }, { parameters: [idParameter] })
+    },
+    '/api/v1/attendance/check-in': {
+      post: secured('Attendance', 'Check in for oneself; attendance_date is computed server-side', {
+        201: jsonResponse('Checked in'),
+        200: jsonResponse('Existing open log for the date was filled'),
+        403: jsonResponse('User is not linked to an employee record'),
+        409: jsonResponse('Already checked in, no active shift, or period is closed'),
+        ...standardResponses
+      }, { requestBody: inlineBody({ note: { type: 'string', maxLength: 1000 } }) })
+    },
+    '/api/v1/attendance/check-out': {
+      post: secured('Attendance', 'Close the open check-in of the current or previous business date', {
+        200: jsonResponse('Checked out'),
+        400: jsonResponse('No open check-in to close'),
+        409: jsonResponse('Period is closed'),
+        ...standardResponses
+      }, { requestBody: inlineBody({ note: { type: 'string', maxLength: 1000 } }) })
+    },
+    '/api/v1/attendance/my': {
+      get: secured('Attendance', 'Own day rows and computed monthly summary', {
+        200: jsonResponse('Own attendance for the period'),
+        ...standardResponses
+      }, {
+        parameters: [query('period', { type: 'string', pattern: '^\\d{4}-\\d{2}$' }, 'Defaults to the current month')]
+      })
+    },
+    [idPath('/api/v1/attendance/logs', 'correct')]: {
+      patch: secured('Attendance', 'Correct an attendance log as HR; sets source to HR_CORRECTION', {
+        200: jsonResponse('Attendance log corrected'),
+        400: jsonResponse('check_out_at must be after check_in_at'),
+        404: jsonResponse('Attendance log not found'),
+        409: jsonResponse('Period is closed'),
+        ...standardResponses
+      }, {
+        parameters: [idParameter],
+        requestBody: inlineBody({
+          check_in_at: { type: 'string', format: 'date-time' },
+          check_out_at: { type: 'string', format: 'date-time', nullable: true },
+          check_in_note: { type: 'string', maxLength: 1000 },
+          check_out_note: { type: 'string', maxLength: 1000 },
+          reason: { type: 'string', minLength: 1, maxLength: 1000 }
+        }, ['reason'])
+      })
+    },
+    '/api/v1/attendance/adjustments': {
+      get: secured('Attendance', 'List attendance adjustments', {
+        200: jsonResponse('Paginated attendance adjustments'),
+        ...standardResponses
+      }, {
+        parameters: [
+          ...paginationParameters,
+          query('employee_id', { type: 'string' }),
+          query('status', { type: 'string', enum: ['PENDING', 'APPROVED', 'REJECTED'] }),
+          query('period', { type: 'string', pattern: '^\\d{4}-\\d{2}$' })
+        ]
+      }),
+      post: secured('Attendance', 'Request an attendance adjustment', {
+        201: jsonResponse('Adjustment requested'),
+        403: jsonResponse('Requesting for another employee needs attendance.adjust.decide'),
+        ...standardResponses
+      }, {
+        requestBody: inlineBody({
+          employee_id: { type: 'string' },
+          attendance_date: { type: 'string', format: 'date' },
+          type: {
+            type: 'string',
+            enum: ['MISSING_PUNCH', 'LATE_CLEAR', 'EARLY_LEAVE_CLEAR', 'OVERTIME', 'WORK_FROM_ANYWHERE']
+          },
+          requested_from: { type: 'string', format: 'date-time' },
+          requested_to: { type: 'string', format: 'date-time' },
+          reason: { type: 'string', minLength: 1, maxLength: 2000 }
+        }, ['attendance_date', 'type', 'reason'])
+      })
+    },
+    [idPath('/api/v1/attendance/adjustments', 'decision')]: {
+      patch: secured('Attendance', 'Approve or reject an attendance adjustment', {
+        200: jsonResponse('Adjustment decided'),
+        403: jsonResponse('Requester cannot decide their own adjustment'),
+        404: jsonResponse('Attendance adjustment not found'),
+        409: jsonResponse('Adjustment already decided'),
+        ...standardResponses
+      }, {
+        parameters: [idParameter],
+        requestBody: inlineBody({
+          status: { type: 'string', enum: ['APPROVED', 'REJECTED'] },
+          decision_note: { type: 'string', maxLength: 2000 }
+        }, ['status'])
+      })
+    },
+    '/api/v1/attendance/summaries': {
+      get: secured('Attendance', 'List monthly attendance summaries', {
+        200: jsonResponse('Paginated attendance summaries'),
+        ...standardResponses
+      }, {
+        parameters: [
+          ...paginationParameters,
+          query('period', { type: 'string', pattern: '^\\d{4}-\\d{2}$' }),
+          query('employee_id', { type: 'string' }),
+          query('status', { type: 'string', enum: ['OPEN', 'CLOSED'] })
+        ]
+      })
+    },
+    [idPath('/api/v1/attendance/summaries', 'detail')]: {
+      get: secured('Attendance', 'Get a summary with its freshly calculated day rows', {
+        200: jsonResponse('Stored summary, calculated summary, and day rows'),
+        404: jsonResponse('Attendance summary not found'),
+        ...standardResponses
+      }, { parameters: [idParameter] })
+    },
+    '/api/v1/attendance/summaries/generate': {
+      post: secured('Attendance', 'Generate or refresh OPEN summaries for a period', {
+        200: jsonResponse('Generated count plus skipped closed periods'),
+        ...standardResponses
+      }, {
+        requestBody: inlineBody({
+          period: { type: 'string', pattern: '^\\d{4}-\\d{2}$' },
+          employee_id: { type: 'string' }
+        }, ['period'])
+      })
+    },
+    [idPath('/api/v1/attendance/summaries', 'close')]: {
+      patch: secured('Attendance', 'Recalculate once and freeze a period', {
+        200: jsonResponse('Period closed'),
+        404: jsonResponse('Attendance summary not found'),
+        409: jsonResponse('Period already closed'),
+        ...standardResponses
+      }, {
+        parameters: [idParameter],
+        requestBody: inlineBody({ note: { type: 'string', maxLength: 2000 } }, [])
+      })
+    },
+    '/api/v1/attendance/reports/late': {
+      get: secured('Attendance', 'Late report for a period, calculated on demand', {
+        200: jsonResponse('Late rows sorted by total minutes'),
+        ...standardResponses
+      }, {
+        parameters: [query('period', { type: 'string', pattern: '^\\d{4}-\\d{2}$' })]
+      })
+    },
+    '/api/v1/attendance/reports/summary-export': {
+      get: secured('Attendance', 'Export the period summary as CSV', {
+        200: csvResponse,
+        ...standardResponses
+      }, {
+        parameters: [query('period', { type: 'string', pattern: '^\\d{4}-\\d{2}$' })]
+      })
+    },
+    '/api/v1/attendance/shifts': {
+      get: secured('Shifts', 'List shifts', {
+        200: jsonResponse('Paginated shifts'),
+        ...standardResponses
+      }, {
+        parameters: [...paginationParameters, query('status', { type: 'boolean' }), query('branch_id', { type: 'string' })]
+      })
+    },
+    '/api/v1/attendance/shifts/create': {
+      post: secured('Shifts', 'Create a shift', {
+        201: jsonResponse('Shift created'),
+        400: jsonResponse('end_time must differ from start_time'),
+        ...standardResponses
+      }, {
+        requestBody: inlineBody({
+          name: { type: 'string', minLength: 1, maxLength: 255 },
+          code: { type: 'string', minLength: 1, maxLength: 50 },
+          branch_id: { type: 'string', nullable: true },
+          start_time: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$' },
+          end_time: { type: 'string', pattern: '^([01]\\d|2[0-3]):[0-5]\\d(:[0-5]\\d)?$' },
+          grace_minutes: { type: 'integer', minimum: 0, maximum: 240 },
+          crosses_midnight: { type: 'boolean' },
+          work_days: { type: 'array', items: { type: 'integer', minimum: 1, maximum: 7 }, minItems: 1, maxItems: 7 },
+          status: { type: 'boolean' }
+        }, ['name', 'code', 'start_time', 'end_time'])
+      })
+    },
+    [idPath('/api/v1/attendance/shifts', 'update')]: {
+      put: secured('Shifts', 'Update a shift', {
+        200: jsonResponse('Shift updated'),
+        404: jsonResponse('Shift not found'),
+        ...standardResponses
+      }, { parameters: [idParameter], requestBody: inlineBody({}, []) })
+    },
+    [idPath('/api/v1/attendance/shifts', 'delete')]: {
+      delete: secured('Shifts', 'Delete an unused shift', {
+        200: jsonResponse('Shift deleted'),
+        404: jsonResponse('Shift not found'),
+        409: jsonResponse('Shift is used by assignments or attendance logs'),
+        ...standardResponses
+      }, { parameters: [idParameter] })
+    },
+    '/api/v1/attendance/employee-shifts': {
+      get: secured('Shifts', 'List effective-dated shift assignments', {
+        200: jsonResponse('Paginated employee shifts'),
+        ...standardResponses
+      }, {
+        parameters: [...paginationParameters, query('employee_id', { type: 'string' })]
+      })
+    },
+    '/api/v1/attendance/employee-shifts/assign': {
+      post: secured('Shifts', 'Assign a shift to an employee for a date range', {
+        201: jsonResponse('Shift assigned'),
+        400: jsonResponse('Employee or shift is inactive'),
+        409: jsonResponse('Another shift already covers part of this period'),
+        ...standardResponses
+      }, {
+        requestBody: inlineBody({
+          employee_id: { type: 'string' },
+          shift_id: { type: 'string' },
+          effective_from: { type: 'string', format: 'date' },
+          effective_to: { type: 'string', format: 'date', nullable: true }
+        }, ['employee_id', 'shift_id', 'effective_from'])
+      })
+    },
+    '/api/v1/holidays': {
+      get: secured('Holidays', 'List holidays', {
+        200: jsonResponse('Paginated holidays'),
+        ...standardResponses
+      }, {
+        parameters: [
+          ...paginationParameters,
+          query('year', { type: 'integer', minimum: 2000, maximum: 9999 }),
+          query('type', {
+            type: 'string',
+            enum: ['NASIONAL', 'CUTI_BERSAMA', 'KEAGAMAAN', 'LOKAL_PER_CABANG']
+          }),
+          query('status', { type: 'boolean' }),
+          query('branch_id', { type: 'string' }, 'Returns global holidays plus this branch local ones')
+        ]
+      })
+    },
+    '/api/v1/holidays/create': {
+      post: secured('Holidays', 'Create a holiday', {
+        201: jsonResponse('Holiday created'),
+        400: jsonResponse('LOKAL_PER_CABANG requires branch_id, or branch is inactive'),
+        409: jsonResponse('A holiday already exists for this date and branch'),
+        ...standardResponses
+      }, {
+        requestBody: inlineBody({
+          date: { type: 'string', format: 'date' },
+          name: { type: 'string', minLength: 1, maxLength: 255 },
+          type: {
+            type: 'string',
+            enum: ['NASIONAL', 'CUTI_BERSAMA', 'KEAGAMAAN', 'LOKAL_PER_CABANG']
+          },
+          branch_id: { type: 'string', nullable: true },
+          status: { type: 'boolean' }
+        }, ['date', 'name'])
+      })
+    },
+    [idPath('/api/v1/holidays', 'detail')]: {
+      get: secured('Holidays', 'Get a holiday', {
+        200: jsonResponse('Holiday details'),
+        404: jsonResponse('Holiday not found'),
+        ...standardResponses
+      }, { parameters: [idParameter] })
+    },
+    [idPath('/api/v1/holidays', 'update')]: {
+      put: secured('Holidays', 'Update a holiday', {
+        200: jsonResponse('Holiday updated'),
+        404: jsonResponse('Holiday not found'),
+        409: jsonResponse('Duplicate date and branch, or the period is closed'),
+        ...standardResponses
+      }, { parameters: [idParameter], requestBody: inlineBody({}, []) })
+    },
+    [idPath('/api/v1/holidays', 'delete')]: {
+      delete: secured('Holidays', 'Delete a holiday', {
+        200: jsonResponse('Holiday deleted'),
+        404: jsonResponse('Holiday not found'),
+        409: jsonResponse('The period covering this date is closed'),
+        ...standardResponses
+      }, { parameters: [idParameter] })
+    },
     '/api/v1/audit-logs': {
       get: secured('Audit Logs', 'List audit logs', {
         200: jsonResponse('Paginated audit logs'),
@@ -621,7 +998,8 @@ module.exports = {
           ...sortParameters(['created_at', 'action', 'entity', 'entity_id', 'user_email'])
         ]
       })
-    }
+    },
+    ...payrollPaths
   },
   components: {
     securitySchemes: {
@@ -670,11 +1048,12 @@ module.exports = {
       },
       UserCreateRequest: {
         type: 'object',
-        required: ['email', 'password'],
+        required: ['email', 'password', 'role_id'],
         properties: {
           email: { type: 'string', format: 'email' },
           password: { type: 'string', minLength: 8, format: 'password' },
-          role: { type: 'string', enum: ['ADMIN', 'HR', 'EMPLOYEE'], default: 'EMPLOYEE' },
+          role_id: { type: 'string', description: 'Role UUID from GET /api/v1/users/roles' },
+          employee_id: { type: 'string', nullable: true, description: 'Link this account to an active employee' },
           status: { type: 'boolean', default: true }
         }
       },
@@ -684,7 +1063,8 @@ module.exports = {
         properties: {
           email: { type: 'string', format: 'email' },
           password: { type: 'string', minLength: 8, format: 'password' },
-          role: { type: 'string', enum: ['ADMIN', 'HR', 'EMPLOYEE'] },
+          role_id: { type: 'string' },
+          employee_id: { type: 'string', nullable: true, description: 'Send null to unlink from the employee' },
           status: { type: 'boolean' }
         }
       },
@@ -765,19 +1145,12 @@ module.exports = {
       },
       LeaveRequestCreateRequest: {
         type: 'object',
-        required: ['employee_id', 'leave_type_id', 'start_date', 'end_date', 'duration_days', 'reason'],
+        required: ['employee_id', 'leave_type_id', 'start_date', 'end_date', 'reason'],
         properties: {
           employee_id: { type: 'string' },
           leave_type_id: { type: 'string' },
-          approver_id: { type: 'string', nullable: true },
           start_date: { type: 'string', format: 'date' },
           end_date: { type: 'string', format: 'date' },
-          duration_days: {
-            type: 'number',
-            exclusiveMinimum: 0,
-            maximum: 999.99,
-            description: 'Explicit leave duration; working days and holidays are not calculated automatically.'
-          },
           reason: { type: 'string', minLength: 1, maxLength: 5000 }
         }
       },
@@ -786,10 +1159,8 @@ module.exports = {
         minProperties: 1,
         properties: {
           leave_type_id: { type: 'string' },
-          approver_id: { type: 'string', nullable: true },
           start_date: { type: 'string', format: 'date' },
           end_date: { type: 'string', format: 'date' },
-          duration_days: { type: 'number', exclusiveMinimum: 0, maximum: 999.99 },
           reason: { type: 'string', minLength: 1, maxLength: 5000 }
         }
       },
