@@ -108,6 +108,8 @@ const auditLogCsv = async (logs) => {
         { header: 'ID', key: 'id', width: 24 },
         { header: 'User ID', key: 'user_id', width: 24 },
         { header: 'User Email', key: 'user_email', width: 32 },
+        { header: 'Actor Type', key: 'actor_type', width: 14 },
+        { header: 'Actor Label', key: 'actor_label', width: 32 },
         { header: 'Action', key: 'action', width: 14 },
         { header: 'Entity', key: 'entity', width: 20 },
         { header: 'Entity ID', key: 'entity_id', width: 24 },
@@ -140,8 +142,45 @@ const auditLogCsv = async (logs) => {
     ])
 }
 
+/**
+ * Ekspor tabel generik. Dipakai attendance, payroll, dan dokumen — jadi kolom
+ * tidak lagi keras-code milik employee (catatan roadmap §5.5).
+ *
+ * Escape formula selalu aktif: berkas ini diunduh dan dibuka di Excel, jadi
+ * sel yang diawali `=`, `+`, `-`, `@`, tab atau CR tetap ancaman yang sama
+ * seperti di auditLogCsv.
+ */
+const createTabularCsv = async ({ sheetName, columns, rows }) => {
+	const workbook = new ExcelJS.Workbook()
+	const worksheet = workbook.addWorksheet(sheetName)
+	worksheet.columns = columns
+
+	worksheet.addRows(
+		rows.map((row) => {
+			const data = {}
+			for (const column of columns) {
+				const value = row[column.key]
+				if (typeof value === 'string' && /^[=+\-@\t\r]/.test(value)) {
+					data[column.key] = `'${value}`
+				} else if (value == null) {
+					data[column.key] = ''
+				} else {
+					data[column.key] = value
+				}
+			}
+			return data
+		})
+	)
+
+	return Buffer.concat([
+		Buffer.from('\uFEFF'),
+		await workbook.csv.writeBuffer({ sheetName })
+	])
+}
+
 module.exports = {
 	createEmployeeWorkbook,
 	createEmployeeCsv,
-    auditLogCsv
+	auditLogCsv,
+	createTabularCsv
 }
