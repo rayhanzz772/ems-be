@@ -10,13 +10,16 @@ const { createAuditLog } = require('../../utils/auditLog')
 const {
   LEVELS,
   DECIDE_PERMISSION,
-  countWorkDays,
   resolveApprovalChain,
   authorizeDecision,
   applyBalanceOnFinalApproval,
   notifyCurrentApprover,
   notifyApplicant
 } = require('./service')
+// Kalender kerja (shift + hari libur) dimiliki modul attendance sejak Fase 3.
+// Leave mengimpornya supaya satu hari kerja punya satu definisi untuk dua modul.
+const { countWorkDaysForEmployee, periodOfDate } = require('../attendance/service')
+const { eachDate } = require('../../utils/businessDate')
 const {
   createLeaveTypeSchema,
   updateLeaveTypeSchema,
@@ -335,7 +338,9 @@ class Controller {
         throw { code: HttpStatusCode.Forbidden, message: 'Cannot submit a leave request for another employee' }
       }
 
-      const durationDays = countWorkDays(payload.start_date, payload.end_date)
+      const durationDays = await countWorkDaysForEmployee({
+        employee, startDate: payload.start_date, endDate: payload.end_date
+      })
       if (durationDays <= 0) {
         throw { code: HttpStatusCode.BadRequest, message: 'Leave range contains no working days' }
       }
@@ -400,7 +405,10 @@ class Controller {
       if (endDate < startDate) {
         throw { code: HttpStatusCode.BadRequest, message: 'End date must be on or after the start date' }
       }
-      const durationDays = countWorkDays(startDate, endDate)
+      const employee = await db.Employee.findByPk(leaveRequest.employee_id)
+      const durationDays = await countWorkDaysForEmployee({
+        employee, startDate, endDate
+      })
       if (durationDays <= 0) {
         throw { code: HttpStatusCode.BadRequest, message: 'Leave range contains no working days' }
       }
@@ -412,7 +420,6 @@ class Controller {
         excludeId: leaveRequest.id
       })
 
-      const employee = await db.Employee.findByPk(leaveRequest.employee_id)
       const chain = resolveApprovalChain({ employee, manager: await managerOf(employee) })
       const { approver_id, ...requestPayload } = payload
 
@@ -596,12 +603,14 @@ class Controller {
           excludeId: leaveRequest.id
         })
 
-        const durationDays = countWorkDays(leaveRequest.start_date, leaveRequest.end_date)
+        const employee = await db.Employee.findByPk(leaveRequest.employee_id)
+        const durationDays = await countWorkDaysForEmployee({
+          employee, startDate: leaveRequest.start_date, endDate: leaveRequest.end_date
+        })
         if (durationDays <= 0) {
           throw { code: HttpStatusCode.BadRequest, message: 'Leave range contains no working days' }
         }
 
-        const employee = await db.Employee.findByPk(leaveRequest.employee_id)
         const chain = resolveApprovalChain({ employee, manager: await managerOf(employee) })
         const oldData = leaveRequest.toJSON()
 
@@ -658,6 +667,27 @@ class Controller {
         if (!leaveRequest) throw { code: HttpStatusCode.NotFound, message: 'Leave request not found' }
         if (!['PENDING', 'APPROVED'].includes(leaveRequest.status)) {
           throw { code: HttpStatusCode.Conflict, message: 'Only pending or approved leave requests can be cancelled' }
+        }
+
+        // Cuti APPROVED menandai hari cakupannya sebagai LEAVE di rekap absensi.
+        // Bila periode sudah CLOSED, angka itu sudah jadi input payroll: lepas
+        // tandanya = mengubah gaji yang sudah dibekukan → tolak 409 dan arahkan
+        // ke attendance adjustment (roadmap §5.3–5.4).
+        if (leaveRequest.status === 'APPROVED') {
+          const periods = [...new Set(
+            eachDate(String(leaveRequest.start_date), String(leaveRequest.end_date)).map(periodOfDate)
+          )]
+          const closed = await db.AttendanceSummary.findAll({
+            where: { employee_id: leaveRequest.employee_id, period: { [Op.in]: periods }, status: 'CLOSED' },
+            attributes: ['period'],
+            transaction
+          })
+          if (closed.length) {
+            throw {
+              code: HttpStatusCode.Conflict,
+              message: `Period ${closed.map((summary) => summary.period).join(', ')} is closed; cancelling this leave would change frozen payroll input. Use an attendance adjustment.`
+            }
+          }
         }
 
         const oldData = leaveRequest.toJSON()

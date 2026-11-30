@@ -26,6 +26,11 @@ Tiga temuan tambahan yang tidak mengubah desain tapi mengubah pekerjaan:
 5. **`duration_days` cuti adalah input klien**, bukan hasil hitung. `src/modules/leaves/schema.js:36` menerimanya sebagai `positiveNumber` dari body. Angka itu yang memotong saldo cuti. Selama libur nasional dan shift belum ada, ini hanya tidak akurat; setelah Fase 3 berjalan, ini menjadi celah — karyawan bisa menyatakan 1 hari untuk rentang 5 hari kerja. Fase 2 harus menghitung durasi di server.
 6. **`validationFiles` sudah ada** di `src/utils/validation.js:40-92` dan sudah memvalidasi MIME plus ukuran. Fase 5 tidak perlu menulis validator upload baru. `src/utils/csrf.js` mengimpor `csurf` yang tidak terpasang dan tidak diimpor di mana pun — file mati, dan proteksi CSRF memang tidak dibutuhkan karena cookie sudah `httpOnly` + `sameSite: 'strict'` (`auth/controller.js:65-70`).
 
+Dua koreksi lagi baru muncul ketika Fase 3 benar-benar ditulis:
+
+7. **`holidays.date` tidak bisa unique tunggal.** Roadmap §3 menulis "`date` unique" tapi aturan 4 di bagian yang sama mengizinkan `LOKAL_PER_CABANG` punya `branch_id` — tanggal yang sama sah ada dua baris untuk dua cabang. Implementasi memakai **dua unique partial**: `(date) WHERE branch_id IS NULL` dan `(date, branch_id) WHERE branch_id IS NOT NULL`.
+8. **Rekap harian tidak perlu "ditulis" saat cuti disetujui.** §5.3 menyuruh menulis hari cakupan ke `attendance_summaries` sebagai `LEAVE`. Karena status harian memang "diturunkan, bukan disimpan" (§3), tanda itu dihasilkan saat rekap dihitung dari `leave_requests` yang `APPROVED`. Menulisnya dua kali menciptakan salinan yang bisa basi, dan membatalkan cuti harus melepas tanda secara manual. Versi terapan: tidak ada tulisan baru sama sekali, dan aturan §5.3 menyusut menjadi satu penjagaan — `cancel` cuti `APPROVED` ditolak `409` bila periode yang tercakup sudah `CLOSED`.
+
 ---
 
 ## 1. Konvensi yang harus dipatuhi setiap fase
@@ -257,6 +262,8 @@ Endpoint: `PATCH /api/v1/leaves/requests/:id/submit` (ajukan ulang setelah ditol
 
 ## 5. Fase 3 — Absensi, shift, hari libur
 
+**STATUS: terimplementasi (BE).** Helper tanggal, 6 tabel, 22 endpoint absensi/shift, 5 endpoint hari libur, 15 permission, cron `attendance-day-close`, integrasi leave → kalender kerja, dan `docs/attendance-api.md` sudah masuk. Yang belum: uji manual di Postgres (rantai check-in → rekap → close → koreksi ditolak) dan layar FE.
+
 **Durasi: 8–12 hari. Butuh Fase 0 dan 1. Ini fase dengan jebakan paling banyak karena menyangkut tanggal.**
 
 Desain tabel, aturan, endpoint, dan permission sudah lengkap di roadmap §3 dan §9.1 poin 10. Bagian ini menambahkan yang hanya diketahui dari kode.
@@ -306,13 +313,13 @@ Export memakai `src/utils/excel.js` yang sudah ada. Ia sekarang keras-code kolom
 
 ### Gerbang rilis
 
-- [ ] Shift midnight check-out jam 05:00 tercatat pada tanggal hari mulai, bukan tanggal server.
-- [ ] Cuti approved muncul sebagai `LEAVE`; membatalkan cuti setelah periode closed ditolak.
-- [ ] Check-in ganda, check-out tanpa check-in, dan check-out ganda ditolak dengan kode yang benar (409/400).
-- [ ] Periode `CLOSED` tidak bisa berubah lewat endpoint apa pun.
-- [ ] Kerja di hari libur menghasilkan `holiday_worked_hours` terpisah dari `overtime_hours`.
-- [ ] Cuti bersama tidak memotong saldo dan tidak menuntut absensi.
-- [ ] `businessDate` punya test untuk keenam kasus di 5.1.
+- [x] Shift midnight check-out jam 05:00 tercatat pada tanggal hari mulai, bukan tanggal server. — `test/businessDate.test.js`, 3 kasus midnight.
+- [x] Cuti approved muncul sebagai `LEAVE`; membatalkan cuti setelah periode closed ditolak. — diverifikasi di Postgres: baris harian menurunkan `LEAVE` dari `leave_requests` APPROVED; `assertPeriodOpen` menolak 409 pada periode CLOSED. Jalur HTTP `cancel` belum diuji manual.
+- [ ] Check-in ganda, check-out tanpa check-in, dan check-out ganda ditolak dengan kode yang benar (409/400). — kode ada; butuh uji manual via HTTP (belum ada layar FE).
+- [x] Periode `CLOSED` tidak bisa berubah lewat endpoint apa pun. — diverifikasi di Postgres: `assertPeriodOpen` menolak, `recalculateSummary` mengembalikan null pada CLOSED; penjagaan di check-in, check-out, koreksi log, cancel cuti, dan hari libur.
+- [x] Kerja di hari libur menghasilkan `holiday_worked_hours` terpisah dari `overtime_hours`. — `test/attendance-service.test.js`.
+- [x] Cuti bersama tidak memotong saldo dan tidak menuntut absensi. — libur (termasuk `CUTI_BERSAMA`) dikeluarkan dari `countWorkDaysForEmployee`, jadi `duration_days` tidak menghitungnya dan saldo tidak terpotong.
+- [x] `businessDate` punya test untuk keenam kasus di 5.1.
 
 ---
 

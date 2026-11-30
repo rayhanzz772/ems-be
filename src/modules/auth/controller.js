@@ -29,10 +29,34 @@ const roleWithPermissions = {
   }]
 }
 
+const employeeInclude = {
+  model: db.Employee,
+  as: 'employee',
+  attributes: ['id', 'employee_code', 'first_name', 'last_name'],
+  include: [
+    { model: db.Department, as: 'department', attributes: ['name'] },
+    { model: db.Position, as: 'position', attributes: ['name'] },
+    { model: db.Branch, as: 'branch', attributes: ['name'] }
+  ]
+}
+
+const toEmployeeSummary = (employee) => employee
+  ? {
+      id: employee.id,
+      employee_code: employee.employee_code,
+      first_name: employee.first_name,
+      last_name: employee.last_name,
+      department: employee.department?.name || null,
+      position: employee.position?.name || null,
+      branch: employee.branch?.name || null
+    }
+  : null
+
 const toSessionUser = (user) => ({
   id: user.id,
   email: user.email,
   employee_id: user.employee_id || null,
+  employee: toEmployeeSummary(user.employee),
   role: getUserRoleName(user),
   permissions: getUserPermissionKeys(user)
 })
@@ -49,7 +73,7 @@ class Controller {
 
       const user = await User.findOne({
         where: { email },
-        include: [roleWithPermissions]
+        include: [roleWithPermissions, employeeInclude]
       })
 
       if (!user) {
@@ -144,7 +168,7 @@ class Controller {
     try {
       const user = await User.findByPk(req.user.id, {
         attributes: { exclude: ['password'] },
-        include: [roleWithPermissions]
+        include: [roleWithPermissions, employeeInclude]
       })
 
       if (!user) throw new Error('User not found')

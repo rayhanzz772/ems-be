@@ -32,6 +32,24 @@ test('never grants a decision permission to the employee role', () => {
   assert.ok(!DESIRED_KEYS.includes('employee.export'))
 })
 
+test('never grants company-wide attendance or shift management to the employee role', () => {
+  // Alasan yang sama seperti employee.read: daftar absensi tidak membatasi baris.
+  for (const key of [
+    'attendance.read',
+    'attendance.update',
+    'attendance.export',
+    'attendance.adjust.decide',
+    'attendance.summary.close',
+    'shift.create',
+    'shift.update',
+    'shift.delete',
+    'shift.assign',
+    'holiday.manage'
+  ]) {
+    assert.ok(!DESIRED_KEYS.includes(key), `${key} tidak boleh ada di set EMPLOYEE`)
+  }
+})
+
 test('ignores duplicate current rows', () => {
   const result = diffPermissionSets(['dashboard.read', 'dashboard.read'], DESIRED_KEYS)
   assert.deepEqual(result.toRemove, [])

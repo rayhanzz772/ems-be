@@ -137,16 +137,28 @@ const rotateSession = async ({ refreshToken, req }) => {
 
     const user = await db.User.findByPk(existing.user_id, {
       attributes: ['id', 'email', 'status', 'employee_id'],
-      include: [{
-        model: db.Role,
-        as: 'role',
-        attributes: ['id', 'name'],
-        include: [{
-          model: db.Permission,
-          as: 'permissions',
-          attributes: ['key']
-        }]
-      }],
+      include: [
+        {
+          model: db.Role,
+          as: 'role',
+          attributes: ['id', 'name'],
+          include: [{
+            model: db.Permission,
+            as: 'permissions',
+            attributes: ['key']
+          }]
+        },
+        {
+          model: db.Employee,
+          as: 'employee',
+          attributes: ['id', 'employee_code', 'first_name', 'last_name'],
+          include: [
+            { model: db.Department, as: 'department', attributes: ['name'] },
+            { model: db.Position, as: 'position', attributes: ['name'] },
+            { model: db.Branch, as: 'branch', attributes: ['name'] }
+          ]
+        }
+      ],
       transaction
     })
 

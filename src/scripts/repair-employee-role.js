@@ -27,7 +27,13 @@ const DESIRED_KEYS = [
   'leave_request.create',
   'leave_request.update',
   'leave_type.read',
-  'leave_balance.read'
+  'leave_balance.read',
+  // Fase 3: hanya jalur self-service. Lihat docs/attendance-api.md §2.
+  'attendance.read_self',
+  'attendance.record_self',
+  'attendance.adjust.request',
+  'holiday.read',
+  'shift.read'
 ]
 
 /**

@@ -11,33 +11,10 @@ const LEVELS = {
 
 const DECIDE_PERMISSION = 'leave_request.decide'
 const DIRECT_REPORT_PERMISSION = 'leave_request.decide_direct_report'
-const MS_PER_DAY = 24 * 60 * 60 * 1000
 
-const toUtcDate = (value) => new Date(`${value}T00:00:00.000Z`)
-const isoWeekday = (date) => {
-  const day = date.getUTCDay()
-  return day === 0 ? 7 : day
-}
-
-/**
- * Menghitung hari kerja dalam rentang tanggal. Murni supaya bisa diuji tanpa DB.
- * `workDays` memakai nomor ISO: 1 = Senin ... 7 = Minggu.
- * `holidays` berisi tanggal YYYY-MM-DD dan baru akan terisi di Fase 3.
- */
-const countWorkDays = (startDate, endDate, { workDays = [1, 2, 3, 4, 5], holidays = [] } = {}) => {
-  const start = toUtcDate(startDate)
-  const end = toUtcDate(endDate)
-  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime()) || end < start) return 0
-
-  const holidaySet = new Set(holidays)
-  let days = 0
-  for (let cursor = start; cursor <= end; cursor = new Date(cursor.getTime() + MS_PER_DAY)) {
-    const key = cursor.toISOString().slice(0, 10)
-    if (!workDays.includes(isoWeekday(cursor)) || holidaySet.has(key)) continue
-    days += 1
-  }
-  return days
-}
+// Satu implementasi hari kerja untuk leave dan attendance (Fase 3). Re-export
+// supaya caller modul ini tidak perlu tahu di mana ia tinggal.
+const { countWorkDays } = require('../../utils/businessDate')
 
 /**
  * Menentukan tingkat pertama. Atasan yang tidak aktif atau orang yang sama

@@ -51,15 +51,17 @@ Aturan yang ditegakkan server:
 
 `duration_days` **bukan lagi input klien**. FE tidak boleh mengirimnya; bila tetap dikirim, nilainya diabaikan.
 
-Server menghitung:
+Server menghitung (berubah sejak Fase 3):
 
-- Hari Senin sampai Jumat.
-- Sabtu dan Minggu dilewati.
-- Hari libur nasional **belum** diperhitungkan; tabel libur baru ada di Fase 3.
+- Hari kerja sesuai **shift karyawan yang berlaku pada tanggal itu** (`employee_shifts` → `shifts.work_days`), bukan Senin–Jumat polos.
+- Hari libur dari tabel `holidays` dilewati, termasuk cuti bersama. Libur `LOKAL_PER_CABANG` hanya berlaku untuk cabangnya.
+- Karyawan **tanpa** penugasan shift jatuh ke default Senin–Jumat, bukan ke nol hari.
 - Rentang yang tidak mengandung hari kerja ditolak `400`.
 - Nilai disimpan sebagai snapshot di baris permohonan. Perubahan aturan di kemudian hari tidak mengubah permohonan lama.
 
 Contoh: `2026-11-27` (Jumat) sampai `2026-11-30` (Senin) menghasilkan `duration_days: 2`.
+
+Konsekuensi untuk FE: angka `duration_days` bisa berbeda dari yang terlihat di Fase 2 untuk karyawan shift enam hari atau rentang yang memuat libur. Jangan menghitung durasi di klien untuk menampilkan prakiraan — prakiraan hanya bisa datang dari server. Bila layar butuh prakiraan sebelum menyimpan, minta endpoint hitung ke backend.
 
 ---
 
@@ -267,6 +269,7 @@ Bila ingin mengubah tanggal atau alasan, buat permohonan baru.
 - Status menjadi `CANCELLED`.
 - `decided_by` dan `decided_at` diisi user yang membatalkan.
 - Saldo tidak konsisten → `409`, pembatalan tidak diterapkan.
+- Sejak Fase 3: `APPROVED` yang mencakup hari dengan rekap absensi `CLOSED` ditolak `409`. Membatalkannya akan melepas tanda `LEAVE` pada angka yang sudah jadi input payroll. Pesan server menyebut periode dan mengarahkan ke `attendance_adjustments`. FE menampilkan pesan itu apa adanya.
 
 ### 9.2 Hapus
 

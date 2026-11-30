@@ -142,8 +142,45 @@ const auditLogCsv = async (logs) => {
     ])
 }
 
+/**
+ * Ekspor tabel generik. Dipakai attendance, payroll, dan dokumen — jadi kolom
+ * tidak lagi keras-code milik employee (catatan roadmap §5.5).
+ *
+ * Escape formula selalu aktif: berkas ini diunduh dan dibuka di Excel, jadi
+ * sel yang diawali `=`, `+`, `-`, `@`, tab atau CR tetap ancaman yang sama
+ * seperti di auditLogCsv.
+ */
+const createTabularCsv = async ({ sheetName, columns, rows }) => {
+	const workbook = new ExcelJS.Workbook()
+	const worksheet = workbook.addWorksheet(sheetName)
+	worksheet.columns = columns
+
+	worksheet.addRows(
+		rows.map((row) => {
+			const data = {}
+			for (const column of columns) {
+				const value = row[column.key]
+				if (typeof value === 'string' && /^[=+\-@\t\r]/.test(value)) {
+					data[column.key] = `'${value}`
+				} else if (value == null) {
+					data[column.key] = ''
+				} else {
+					data[column.key] = value
+				}
+			}
+			return data
+		})
+	)
+
+	return Buffer.concat([
+		Buffer.from('\uFEFF'),
+		await workbook.csv.writeBuffer({ sheetName })
+	])
+}
+
 module.exports = {
 	createEmployeeWorkbook,
 	createEmployeeCsv,
-    auditLogCsv
+	auditLogCsv,
+	createTabularCsv
 }

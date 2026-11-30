@@ -15,7 +15,10 @@ router.use('/branches', require('./modules/branch/index'))
 router.use('/positions', require('./modules/position/index'))
 router.use('/employees', require('./modules/employee/index'))
 router.use('/leaves', require('./modules/leaves/index'))
+router.use('/attendance', require('./modules/attendance/index'))
+router.use('/holidays', require('./modules/holiday/index'))
 router.use('/notifications', require('./modules/notification/index'))
 router.use('/audit-logs', require('./modules/audit-log/index'))
+router.use('/payroll', require('./modules/payroll/index'))
 
 module.exports = router

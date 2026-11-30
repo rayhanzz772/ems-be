@@ -17,6 +17,8 @@ Employee Management System (EMS) is a Node.js + Express + Sequelize backend for 
 - Department management
 - Employee management with department, position, branch, and manager references
 - Leave types, requests, approvals, balances, and calendar API
+- Attendance, shifts, holidays, and monthly attendance summaries
+- Payroll: salary components, effective-dated structures, pay periods, calculation engine, approval workflow, payslips, and payment tracking
 - In-app notifications with an email outbox that retries delivery
 - Background jobs for session cleanup and notification delivery (idempotent, one run at a time)
 - Audit log tracking for create/update/delete actions
@@ -25,6 +27,8 @@ Employee Management System (EMS) is a Node.js + Express + Sequelize backend for 
 - OpenAPI contract available at `/api-docs/openapi.json`
 - Frontend integration guide: [`docs/fe-integration-guide.md`](./docs/fe-integration-guide.md)
 - Frontend Leaves API guide: [`docs/leaves-api.md`](./docs/leaves-api.md)
+- Payroll API guide: [`docs/payroll-api.md`](./docs/payroll-api.md)
+- Payroll regulation config contract: [`docs/payroll-regulations.md`](./docs/payroll-regulations.md)
 - HRIS roadmap and phase plan: [`docs/hris-roadmap.md`](./docs/hris-roadmap.md), [`docs/hris-phase-implementation-plan.md`](./docs/hris-phase-implementation-plan.md)
 
 ## Tech Stack
@@ -289,6 +293,21 @@ Leave approval runs in two levels. `LEVEL_1` is the employee's active direct man
 - `GET /api/v1/audit-logs`
 - `GET /api/v1/audit-logs/export`
 
+### Payroll
+
+- `GET/PUT /api/v1/payroll/configurations`
+- `GET/POST/PUT/DELETE /api/v1/payroll/regulations`
+- `GET/POST/PUT/DELETE /api/v1/payroll/components`
+- `GET/POST/PUT /api/v1/payroll/structures`, `POST /structures/:id/components`
+- `GET/POST/PUT/PATCH /api/v1/payroll/periods`
+- `POST /api/v1/payroll/runs/preview`, `POST /api/v1/payroll/runs/calculate`
+- `PATCH /api/v1/payroll/runs/:id/{submit,approve,reject,finalize,pay,void,reopen}`
+- `POST /api/v1/payroll/runs/:id/recalculate`, `GET /runs/:id/{detail,items,export}`
+- `GET /api/v1/payroll/my-payslips`, `GET /payslips/:id/export?format=pdf|csv`
+- `GET /api/v1/payroll/reports/{summary,employee-history,export}`
+
+Payroll calculation never uses client-supplied amounts. PPh 21 and BPJS rates come from `payroll_regulations`, not from code; see [`docs/payroll-regulations.md`](./docs/payroll-regulations.md). There is no bank transfer integration — payment endpoints record manual confirmation only.
+
 ## Common Query Parameters
 
 The list endpoints support pagination, sorting, and filtering.
@@ -412,6 +431,11 @@ leave_request.read     leave_request.create leave_request.update leave_request.d
 leave_request.decide   leave_request.decide_direct_report
 leave_balance.read     leave_balance.create leave_balance.update leave_balance.delete
 audit_log.read         audit_log.export
+payroll.read           payroll.export         payroll.config.manage
+payroll.component.manage  payroll.structure.manage  payroll.period.manage
+payroll.run.create     payroll.run.approve    payroll.run.finalize
+payroll.run.pay        payroll.run.void       payroll.run.reopen
+payroll.variable.manage  payroll.variable.approve  payroll.payslip.read_self
 ```
 
 The FE must still handle `403` from the API. UI guards improve the experience but are not a security boundary.

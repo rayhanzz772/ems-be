@@ -1,6 +1,6 @@
-# Panduan Integrasi Frontend — Fase 0 sampai Fase 2
+# Panduan Integrasi Frontend — Fase 0 sampai Fase 3
 
-Dokumen ini merangkum **semua perubahan backend yang terlihat oleh frontend** setelah Fase 0, 1, dan 2. Baca bagian yang relevan sebelum mengerjakan layar terkait.
+Dokumen ini merangkum **semua perubahan backend yang terlihat oleh frontend** setelah Fase 0 sampai 3. Baca bagian yang relevan sebelum mengerjakan layar terkait.
 
 Kontrak lengkap tetap ada di `GET /api-docs/openapi.json`. Dokumen ini menjelaskan hal yang tidak terlihat dari OpenAPI: alur, urutan panggilan, dan hal yang bisa mematahkan integrasi lama.
 
@@ -10,7 +10,7 @@ Kontrak lengkap tetap ada di `GET /api-docs/openapi.json`. Dokumen ini menjelask
 
 | Fase | Perubahan | Dampak FE |
 |---|---|---|
-| 0 | `users.employee_id` | Login dan `get-me` mengembalikan `employee_id`. Akun bisa ditautkan ke karyawan. |
+| 0 | `users.employee_id` | Login dan `get-me` mengembalikan `employee_id` dan ringkasan `employee`. Akun bisa ditautkan ke karyawan. |
 | 0 | `audit_logs.actor_type`, `actor_label`, `user_id` nullable | Baris audit bisa milik sistem (`user_id: null`). FE wajib memakai `actor_type`/`actor_label`. |
 | 0 | `createAuditLog` menolak aktor kosong | Tidak ada perubahan kontrak; audit tidak lagi mencatat user acak. |
 | 1 | Access token 15 menit + refresh token berotasi | FE harus menangani `401` dengan satu kali `POST /auth/refresh`, lalu retry. |
@@ -21,6 +21,10 @@ Kontrak lengkap tetap ada di `GET /api-docs/openapi.json`. Dokumen ini menjelask
 | 2 | Daftar/detail cuti dibatasi per tim | Non-HR hanya melihat cuti sendiri dan tim langsung. |
 | 2 | Set permission role `EMPLOYEE` dibatasi | Karyawan biasa kehilangan akses ke halaman Employees (`employee.read` dihapus) dan tidak bisa lagi memutuskan cuti (`leave_request.decide` dihapus). |
 | 2 | `PUT /roles/:id/permissions` bersifat full replace | Layar Roles harus mengirim **seluruh** set yang diinginkan, bukan hanya yang baru dipilih. Lihat §6.2. |
+| 3 | Modul absensi, shift, hari libur | Kontrak lengkap di `docs/attendance-api.md`. 22 endpoint baru + 15 key permission. |
+| 3 | `duration_days` cuti memakai shift + libur | Angka durasi bisa berubah dari Fase 2 untuk karyawan shift 6 hari atau rentang yang memuat libur. |
+| 3 | Cancel cuti bisa `409` | Ditolak bila salah satu periode yang tercakup sudah `CLOSED`. Pesan mengarahkan ke adjustment. |
+| 3 | Seeder saldo cuti | `db/seeders/20261128000001-seed-leave-balances.js` mengisi saldo karyawan aktif untuk tahun berjalan + berikutnya. |
 
 ---
 
@@ -70,6 +74,15 @@ Keduanya `SameSite=Strict` dan `Secure` saat `NODE_ENV=production`.
     "id": "usr_123",
     "email": "budi@example.com",
     "employee_id": "emp_123",
+    "employee": {
+      "id": "emp_123",
+      "employee_code": "EMP22",
+      "first_name": "Budi",
+      "last_name": "Santoso",
+      "department": "Engineering",
+      "position": "Staff",
+      "branch": "Jakarta"
+    },
     "role": "EMPLOYEE",
     "permissions": ["leave_request.read", "leave_request.create"],
     "token": "eyJhbGciOi..."
@@ -80,6 +93,8 @@ Keduanya `SameSite=Strict` dan `Secure` saat `NODE_ENV=production`.
 `refresh` mengembalikan bentuk yang sama, termasuk `token` baru. `get-me` mengembalikan bentuk yang sama tanpa `token`.
 
 `employee_id` bisa `null`. Artinya akun belum ditautkan ke data karyawan. FE harus menampilkan keadaan "akun belum terhubung ke karyawan" dan menyembunyikan fitur yang butuh identitas karyawan (pengajuan cuti mandiri, absensi mandiri, slip gaji). Jangan menganggap `null` berarti karyawan tidak punya data.
+
+`employee` berisi ringkasan identitas untuk sapaan dan header dashboard: `id`, `employee_code`, `first_name`, `last_name`, lalu `department`, `position`, dan `branch` berupa **nama** (bukan objek) atau `null`. Nilainya `null` bila `employee_id` `null`. Jangan memakai field ini untuk otorisasi; hak akses tetap dari `permissions`.
 
 ### 2.4 Alur refresh yang benar
 
@@ -276,19 +291,21 @@ FE sebaiknya:
 
 ### 6.1 Set permission yang diharapkan per role
 
-Server tidak memeriksa nama role, hanya key permission. Karena itu set per role adalah satu-satunya pengaman. Kondisi yang diharapkan setelah Fase 2:
+Server tidak memeriksa nama role, hanya key permission. Karena itu set per role adalah satu-satunya pengaman. Kondisi yang diharapkan setelah Fase 3:
 
 | Role | Key yang diharapkan | Catatan |
 |---|---|---|
 | `ADMIN` | Semua key, termasuk `leave_request.decide` | ADMIN ikut rantai approval, tidak bypass. |
 | `HR` | Semua key kecuali `role.delete`, `user.delete`, `employee.delete`, `department.delete`, **plus** `leave_request.decide_direct_report` | Key terakhir hanya diberikan manual lewat layar Roles. |
-| `EMPLOYEE` | `dashboard.read`, `leave_request.read`, `leave_request.create`, `leave_request.update`, `leave_type.read`, `leave_balance.read` | Tepat enam key. |
+| `EMPLOYEE` | `dashboard.read`, `leave_request.read`, `leave_request.create`, `leave_request.update`, `leave_type.read`, `leave_balance.read`, `attendance.read_self`, `attendance.record_self`, `attendance.adjust.request`, `holiday.read`, `shift.read` | Tepat sebelas key: enam cuti + lima self-service absensi. `dashboard.read` hanya membuka halaman; data organisasi butuh `employee.read` atau `attendance.read`. |
 
 `EMPLOYEE` **tidak boleh** memiliki:
 
 - `employee.read` atau `employee.export` — `GET /api/v1/employees` mengembalikan `phone_number`, `address`, `contract_start_date`, `contract_end_date`, `hire_date`, dan `employment_status` seluruh karyawan tanpa pembatasan baris. Ini data pribadi, bukan direktori. Karyawan biasa tidak punya layar yang membutuhkannya.
 - `leave_request.decide` atau `leave_request.decide_direct_report` — `authorizeDecision` untuk `LEVEL_2` hanya memeriksa `leave_request.decide`. Tanpa guard lain, karyawan biasa yang memegang key itu bisa menyetujui permohonan cuti siapa pun.
 - `leave_request.delete`, `leave_type.create/update/delete`, `leave_balance.create/update/delete`.
+- `attendance.read`, `attendance.update`, `attendance.export`, `attendance.adjust.decide`, `attendance.summary.close` — daftar log absensi tidak membatasi baris dan mengembalikan kehadiran seluruh karyawan. Atasan langsung **belum** punya hak lihat timnya di absensi; itu butuh scoping seperti `buildListScope` modul cuti.
+- `shift.create/update/delete/assign`, `holiday.manage` — mengubah shift atau libur mengubah angka gaji dan tuntutan absensi banyak orang.
 - Semua key `user.*`, `role.*`, `audit_log.*`.
 
 Pengajuan cuti sendiri **tidak** membutuhkan `employee.read`. FE memakai `employee_id` dari `/auth/get-me`. Sidebar **Employees** digerbangi `employee.read`, jadi item itu hilang sendiri untuk karyawan biasa — itu perilaku yang diinginkan, bukan bug.
@@ -313,6 +330,18 @@ Konsekuensi untuk layar Roles:
 - Kesalahan ini tidak terlihat di UI: role yang kehilangan `dashboard.read` tetap bisa login, tapi langsung kehilangan akses lain secara diam-diam.
 
 Inilah yang terjadi pada role `EMPLOYEE`: dialog Manage permissions tersimpan dengan hanya 13 key cuti, sehingga `dashboard.read` hilang dan `leave_request.decide` justru masuk.
+
+### 6.3 Permission Fase 3 (absensi, shift, hari libur)
+
+Lima belas key baru: `attendance.read`, `attendance.read_self`, `attendance.record_self`, `attendance.update`, `attendance.export`, `attendance.adjust.request`, `attendance.adjust.decide`, `attendance.summary.close`, `shift.read`, `shift.create`, `shift.update`, `shift.delete`, `shift.assign`, `holiday.read`, `holiday.manage`.
+
+Tabel lengkap siapa-hak-apa dan aturan endpoint ada di `docs/attendance-api.md` §2 dan seterusnya. Yang perlu diingat FE:
+
+- `shift.read` dan `holiday.read` diberikan ke **semua** role, termasuk `EMPLOYEE`. Karyawan perlu tahu shift dan tanggal liburnya sendiri.
+- Sisanya mengikuti pola yang sama seperti cuti: self-service untuk karyawan biasa, `read`/`manage`/`decide`/`close` hanya HR dan ADMIN.
+- `GET /attendance/adjustments` menerima `attendance.adjust.request`. Tanpa `attendance.read`, hasilnya otomatis dibatasi ke adjustment milik user itu; filter `employee_id` dari klien diabaikan.
+- Seeder-nya (`db/seeders/20261128000002-seed-attendance-permissions.js`) idempoten dan memberi otomatis ke tiga role. Tidak ada key absensi yang perlu diberikan manual seperti `leave_request.decide_direct_report`.
+- Setelah `npm run seed`, muat ulang halaman FE: `can()` membaca salinan permission dari `/auth/get-me`, sedangkan penegakan BE membaca DB per request.
 
 ---
 
@@ -369,7 +398,34 @@ Bila database tidak dapat dihubungi, endpoint membalas `503`. FE boleh memakai `
 
 ---
 
-## 8. Checklist FE per layar
+## 8. Dashboard
+
+`GET /api/v1/dashboard` mengembalikan data **seluruh organisasi**: headcount, distribusi departemen dan cabang, cuti hari ini, serta audit log terbaru. Endpoint ini sekarang digerbangi `employee.read` **atau** `attendance.read`. `dashboard.read` saja tidak cukup.
+
+`EMPLOYEE` tetap memegang `dashboard.read` supaya item menu Dashboard muncul, tetapi tidak memegang `employee.read`/`attendance.read`, sehingga request ke `GET /dashboard` dibalas `403`. FE harus memilih tampilan sebelum memanggil endpoint itu:
+
+- Punya `employee.read` atau `attendance.read` → dashboard organisasi.
+- Selain itu, punya `attendance.read_self` → dashboard karyawan.
+- Tidak punya keduanya → halaman akses ditolak.
+
+Dashboard karyawan disusun dari endpoint self-service yang sudah ada, tanpa endpoint baru:
+
+| Bagian | Sumber |
+|---|---|
+| Sapaan dan identitas | `GET /auth/get-me` → `employee` |
+| Absensi hari ini, jam masuk/pulang, rekap bulan | `GET /attendance/my?period=YYYY-MM` |
+| Nama dan jam shift | `GET /attendance/shifts?per_page=100`, dicocokkan lewat `days[].shift_id` |
+| Check in / check out | `POST /attendance/check-in`, `POST /attendance/check-out` |
+| Saldo cuti | `GET /leaves/balances?employee_id=<sendiri>&year=YYYY` |
+| Hari libur berikutnya | `GET /holidays?status=true`, disaring FE mulai hari ini |
+
+`days[].shift_id` bisa `null` walau ada penugasan shift; nilai itu berasal dari log atau penugasan yang berlaku. Jangan menganggap `null` berarti karyawan tidak punya shift — pakai teks netral seperti "No shift assigned".
+
+Akun tanpa `employee_id` tidak bisa memakai dashboard karyawan. Tampilkan keadaan "akun belum tertaut ke karyawan"; jangan memanggil `/attendance/my` berulang.
+
+---
+
+## 9. Checklist FE per layar
 
 ### Login dan sesi
 
@@ -381,9 +437,10 @@ Bila database tidak dapat dihubungi, endpoint membalas `503`. FE boleh memakai `
 
 ### Shell aplikasi
 
-- [ ] `get-me` menyimpan `employee_id` dan `permissions`.
+- [ ] `get-me` menyimpan `employee_id`, `employee`, dan `permissions`.
 - [ ] Bila `employee_id: null`, tampilkan keadaan "belum tertaut" dan sembunyikan fitur ESS.
 - [ ] Guard menu memakai `permissions`, bukan hanya `role`.
+- [ ] Dashboard memilih tampilan organisasi vs karyawan dari `employee.read`/`attendance.read`, bukan dari `dashboard.read` saja.
 - [ ] `403` tetap ditangani sebagai penolakan final.
 
 ### Notifikasi
@@ -410,21 +467,35 @@ Bila database tidak dapat dihubungi, endpoint membalas `503`. FE boleh memakai `
 - [ ] Ikuti `docs/leaves-api.md`.
 - [ ] Gerbang "ajukan untuk karyawan lain" mengikuti BE: hanya `leave_request.decide`. `employee.read` hanya menentukan pemilih karyawan bisa dimuat.
 - [ ] Query yang bisa dinonaktifkan (`enabled: false`) tidak boleh memakai `isPending` sebagai syarat disabled; pakai `isLoading` atau `isFetching`.
+- [ ] Cancel cuti `APPROVED` bisa mengembalikan `409` karena periode absensi sudah `CLOSED`. Tampilkan pesan server apa adanya; jangan ulangi permintaan.
+
+### Absensi, shift, hari libur
+
+- [ ] Ikuti `docs/attendance-api.md`. Checklist per layar ada di §11 dokumen itu.
+- [ ] Check-in/check-out tidak pernah mengirim `attendance_date`.
+- [ ] Sembilan status harian (`PRESENT`, `LATE`, `ABSENT`, `LEAVE`, `HOLIDAY`, `HOLIDAY_WORKED`, `OUTSIDE`, `REST`, `INCOMPLETE`) punya label masing-masing; `REST` dan `INCOMPLETE` tidak dilabeli "absen".
+- [ ] `overtime_hours` dan `holiday_worked_hours` tidak dijumlahkan.
+- [ ] Export rekap adalah blob CSV, bukan envelope JSON.
+- [ ] Sidebar: layar daftar absensi dan kelola shift/hari libur digerbangi `attendance.read`, `shift.create`/`update`/`delete`, `holiday.manage`.
 
 ### Roles
 
 - [ ] Dialog manage permission mengirim set lengkap role, bukan hanya pilihan baru (lihat §6.2).
-- [ ] Set `EMPLOYEE` sesuai daftar di §6.1; tidak ada `employee.read` maupun key `decide`.
+- [ ] Set `EMPLOYEE` sesuai daftar di §6.1 (sebelas key); tidak ada `employee.read`, key `decide`, maupun key absensi perusahaan (`attendance.read` dan sejenisnya).
 - [ ] Sidebar menyembunyikan **Employees** untuk karyawan biasa tanpa menampilkan error.
 
 ---
 
-## 9. Yang belum boleh diasumsikan FE
+## 10. Yang belum boleh diasumsikan FE
 
 - Kalender cuti (`GET /leaves/calendar`) masih menampilkan data lintas perusahaan; pembatasan per tim baru berlaku di daftar dan detail permohonan.
 - Daftar saldo cuti belum dibatasi per tim.
 - Belum ada endpoint untuk mengubah `users.employee_id` secara massal; gunakan create/update user atau script backfill.
 - Belum ada endpoint cuti untuk lampiran dokumen.
-- Belum ada perhitungan hari libur nasional. Durasi cuti saat ini hanya mengecualikan Sabtu dan Minggu.
+- Atasan langsung **tidak** bisa melihat absensi timnya. Hak `attendance.read` bersifat perusahaan, bukan per tim, jadi jangan bangun layar "absensi tim saya" di atas permission itu.
+- Belum ada hak lihat per karyawan: `GET /attendance/logs?employee_id=` bekerja untuk pemegang `attendance.read` mana pun.
+- Rekap bulanan hanya seakurat shift, libur, cuti, dan adjustment yang ada saat dihitung. FE tidak boleh menyimpan hasil hitungan `days` di sisi klien sebagai kebenaran.
+- Saldo cuti belum di-reset otomatis tiap tahun; seeder mengisi tahun berjalan dan tahun berikutnya sekali. Karyawan baru di luar siklus seed perlu dibuatkan saldo lewat `POST /leaves/balances/create`.
+- Tarif lembur hari libur belum ada angkanya (Fase 4). FE tidak boleh menghitung nilai rupiah dari `holiday_worked_hours`.
 
 Jika salah satu dari hal di atas dibutuhkan untuk sebuah layar, jangan menebak kontraknya; tambahkan sebagai pekerjaan backend lebih dulu.

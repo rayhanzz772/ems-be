@@ -3,6 +3,7 @@ const { logger } = require('../utils/logger')
 const runSessionCleanup = require('./session-cleanup')
 const runOutboxDrain = require('./outbox-drain')
 const runLeaveEscalation = require('./leave-escalation')
+const runAttendanceDayClose = require('./attendance-day-close')
 
 const TIMEZONE = 'Asia/Jakarta'
 
@@ -29,6 +30,8 @@ const startJobs = () => {
 
   cron.schedule('* * * * *', safely('notification-outbox-drain', runOutboxDrain), { timezone: TIMEZONE })
   cron.schedule('0 2 * * *', safely('leave-escalation', runLeaveEscalation), { timezone: TIMEZONE })
+  // 07:00 WIB: shift malam yang mulai kemarin baru selesai jam 06:00.
+  cron.schedule('0 7 * * *', safely('attendance-day-close', runAttendanceDayClose), { timezone: TIMEZONE })
   cron.schedule('0 3 * * *', safely('session-cleanup', runSessionCleanup), { timezone: TIMEZONE })
 
   logger.info({ timezone: TIMEZONE }, 'Scheduler started')
